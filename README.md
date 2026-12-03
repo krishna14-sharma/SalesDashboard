@@ -1,4 +1,4 @@
-# Chick Sales & Payment Dashboard (ASP.NET Web Forms 4.8)
+﻿# Chick Sales & Payment Dashboard (ASP.NET Web Forms 4.8)
 
 Session-wise dashboard over `AreaDMData` (dispatch memos = sales) and `AreaTrData` (payment receipts),
 split by chick type **Broiler / Layer / Cockrel**. Data loads through jQuery AJAX page methods, so changing
@@ -15,6 +15,8 @@ Database/
   05_Poultry_Sales.sql            poultry products sales dashboard: 2 indexes + 2 procedures (run once, after 03)
   06_Login.sql                    sign-in procedure over dbo.Usertab4 (run once)
   07_Feed_Review.sql              Feed Sale Review: feed rules, salesperson table, review procedure (run once, after 03)
+  09_Feed_Quantity_Check.sql      read-only check of feed quantities vs sales (optional)
+  10_Poultry_Ledger_Outstanding.sql  poultry outstanding from the PHOE ledger (run once, after 07)
   08_Chick_Type_Outstanding.sql   chick outstanding + type-wise from PrintData, VENTRY ledger, ACC_HEAD opening (run once)
 Web/                              open this folder in Visual Studio as a Web Site
   Default.aspx / .cs              sales dashboard + [WebMethod] AJAX endpoints
@@ -158,9 +160,16 @@ A separate page laid out like the printed "Feed Sale Review" document, for any t
 - **Feed type:** `dbo.fn_Feed_Group`: Sonali, then Layer/Laynix, then Broiler/Bronix, else Other.
 - **Salesperson:** your tables have no salesperson column, so fill in the new table `dbo.FeedSalesperson`, one row per customer code
   (or one per area code for a whole area). Customers not listed show as "Unassigned". Until the table has rows, that section explains how to set it up.
-- **Outstanding:** as on the "to" date, for customers who have bought feed, using the same oldest-first method as the outstanding pages.
-  It covers all poultry products, because receipts are not recorded per product.
-- **Quantity:** taken from `QtyKg`.
+- **Outstanding:** as on the "to" date, for customers who have bought feed, from the **PHOE accounts ledger**
+  (`AreaTrPoultry` has no feed payments): opening balance from `ACC_HEAD_PHOE_2627` + debits − credits in `VENTRY_PHOE_2627`.
+  Credits are taken off the oldest debits first (opening balance first); what's left is aged from the voucher date.
+  Customer link: `AreaDMPoultry.Code` = `account_code` / `Acc_head_code`. Each financial year, point the views
+  `dbo.vw_FeedLedger` and `dbo.vw_FeedAccounts` at the new year's tables.
+- **Quantity:** taken from `QtyKg` and shown in **tonnes (MT)**. Each month also shows the average ₹ per kg, so a wrong quantity is easy to spot
+  (feed normally sells for about ₹30–45 a kg).
+- **Each DM is counted once:** if the same DM (DMNo + session + area) was saved twice in `AreaDMPoultry`, its lines are no longer counted twice.
+- **Checking quantities:** `Database/09_Feed_Quantity_Check.sql` (read-only) lists month-wise ₹/kg, DMs saved more than once,
+  feed lines with an unusual ₹/kg, and the KG-per-bag sizes in your data.
 
 ## Chick type-wise outstanding (ChickTypes.aspx, nav: Chicks → Type-wise)
 One row per customer with the **last hatch date** and **outstanding** shown separately for Broiler, Layer and Cockrel,
@@ -204,12 +213,15 @@ The main **Chick outstanding** page and the **Type-wise** page now use the same 
 - **Customer view:** each bill (bill no, hatch date, bill date, voucher, chick lines with qty / mortality / free / rate / amount),
   the opening balance and other ledger debits, receipts from the ledger (voucher, mode, cheque no, narration), the products tab
   (chick types + "Opening & other dues"), and the running-balance statement.
-- **Who's included:** customers who have at least one chick bill in PrintData. An account with only an opening balance and no
-  chick bill isn't listed.
+- **Who's included:** accounts of the **CUSTOMER** group in `ACC_HEAD_PHHA_2627` (view `dbo.vw_ChickCustomers`) that have an
+  opening balance or a ledger entry, which is the same list as the trial balance's "Customer" option. Internal parties and other ledgers
+  are left out. If your customer group has a different name, edit that view.
+- **Checking against the trial:** `Database/11_Chick_Trial_Check.sql` (read-only) prints Total Dr / Total Cr / Net from the ledger
+  next to the page's KPIs. "Total outstanding" should equal Total Dr and "Advance / credit" should equal Total Cr.
 - **Each new financial year:** point `dbo.vw_ChickLedger` and `dbo.vw_ChickAccounts` at the new tables
   (e.g. `VENTRY_PHHA_2728`, `ACC_HEAD_PHHA_2728`) and re-run nothing else.
 
-The poultry outstanding page is unchanged (AreaDMPoultry / AreaTrPoultry).
+
 
 ## Dashboard assistant (chat button on every page)
 An **offline** assistant: no AI service, no API key, nothing leaves your server. It's the **Ask** button at the bottom right
@@ -237,3 +249,36 @@ and answers from the same stored procedures the pages use, so its figures match 
 
 All C# in `App_Code`, the page code-behind files and `Chat.ashx` compile with the C# 5 compiler used by ASP.NET Web Sites;
 the assistant was tested against sample data with about 30 real-style questions.
+
+## Poultry outstanding (PoultryOutstanding.aspx): source = PHOE ledger
+`AreaTrPoultry` doesn't hold the feed payments, so the poultry outstanding page now uses the **PHOE accounts**
+(`Database/10_Poultry_Ledger_Outstanding.sql`, procedures `usp_PoultryOS_*`):
+
+- **Customers** = account codes used in `AreaDMPoultry.Code` (e.g. `**CU2746`), with their latest area.
+- **Outstanding** = opening (`ACC_HEAD_PHOE_2627`: opening_dr − opening_cr) + debits − credits in `VENTRY_PHOE_2627`,
+  up to the "as on" date. This equals the **General Ledger "with opening" balance** of the customer.
+- **Aging:** credits clear the oldest debits first (opening balance first); what's left is aged from the voucher date.
+- **Customer view:** each ledger debit with its voucher type/no and narration (product, quantity, rate as written in the narration),
+  the receipts with mode, cheque no and narration, and the running-balance statement.
+- **Filters:** area (customers with a DM in that area) and "as on" date. Session and "authorised receipts only" are hidden.
+- **Product-wise section** is hidden on this page: the ledger has no product per voucher. Product sales stay on the Poultry Sales and Feed Review pages.
+- **Check one customer** against the ledger report:
+  `EXEC dbo.usp_PoultryOS_Customer @AccCode = '**CU2746', @AsOf = '2026-12-02';` – the Outstanding column adds up to the ledger balance.
+- Uses the views `dbo.vw_FeedLedger` and `dbo.vw_FeedAccounts` from `07_Feed_Review.sql`, so changing the year there changes it here too.
+  If VENTRY_PHOE also holds opening-balance vouchers, set the two opening columns in `dbo.vw_FeedAccounts` to 0.
+
+**Who's included (poultry):** accounts of sub-group **FEED CUSTOMER** (group CUSTOMER) in `ACC_HEAD_PHOE_2627`, so hatching-egg customers are left out (view `dbo.vw_PoultryCustomers`, in file 10)
+that have an opening balance or a ledger entry, The area comes from the
+customer's latest DM in `AreaDMPoultry`. The second half of `Database/11_Chick_Trial_Check.sql` compares the page with the PHOE trial.
+
+## Feed Sale Review from the ledger (Database/13_Feed_Review_Ledger.sql)
+Feed sales now come from the PHOE accounts ledger, not the dispatch memos.
+- **Sale** = a voucher in `VENTRY_PHOE_2627` with a row on the ledger **SALE OF FEED**. Sales value = that row's credit − debit,
+  so returns posted to the same ledger reduce sales. The customer is the CUSTOMER-group account on the same voucher.
+- **Products, KG, bags, rate** are read from the narration in `App_Code/FeedReviewService.cs` (class `FeedNarration`). Two layouts are understood:
+  `… BEING SALE OF <product> QTY NOS 120 KG 6000.00 @ 46.80` and `… DT.20/Nov/26 <product> 12250 KG 245 NO @ 51HSN Code0.00`.
+  Several products in one narration are each read up to their own `@ rate`, and the voucher's value is split between them by KG × rate.
+  A voucher whose narration has no product shows as "(product not in narration)", and the page says how much that is.
+- **Area** = the code after `DMNO/<no>/` in the narration; otherwise the customer's latest AreaDMPoultry area.
+- **Outstanding** is unchanged (PHOE ledger balance, oldest first).
+- Run order: 07 (salesperson table), 10, then 13. Check: `SELECT TOP (50) * FROM dbo.vw_FeedSaleVouchers ORDER BY VouDate DESC;`

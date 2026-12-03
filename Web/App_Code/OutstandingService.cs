@@ -7,7 +7,7 @@ using System.Globalization;
 /// <summary>
 /// Customer outstanding &amp; aging. Shared by ChickOutstanding.aspx (Kind = CHICK)
 /// and PoultryOutstanding.aspx (Kind = POULTRY).
-///   POULTRY : AreaDMPoultry / AreaTrPoultry      - Database/03_Customer_Outstanding.sql
+///   POULTRY : AreaDMPoultry customers + PHOE ledger (VENTRY_PHOE + ACC_HEAD_PHOE) - Database/10_Poultry_Ledger_Outstanding.sql
 ///   CHICK   : PrintData + VENTRY ledger + ACC_HEAD - Database/08_Chick_Type_Outstanding.sql (usp_ChickOS_*)
 ///             (the "area" filter is the station; session and authorised-only do not apply)
 /// Every call reads the live tables, so figures are always current.
@@ -47,9 +47,9 @@ public static class OutstandingService
         try
         {
             using (var cn = new SqlConnection(DashboardRepository.ConnectionString))
-            using (var cmd = kind == Chick ? ChickProc(cn, "dbo.usp_ChickOS_Summary", areaCode, asOf) : NewProc(cn, "dbo.usp_CustOS_Summary", kind))
+            using (var cmd = kind == Chick ? ChickProc(cn, "dbo.usp_ChickOS_Summary", areaCode, asOf)
+                                           : LedgerProc(cn, "dbo.usp_PoultryOS_Summary", "@AreaCode", areaCode, asOf))
             {
-                if (kind != Chick) AddFilters(cmd, session, areaCode, asOf, authOnly);
                 cn.Open();
                 using (var rd = cmd.ExecuteReader())
                 {
@@ -76,9 +76,9 @@ public static class OutstandingService
         try
         {
             using (var cn = new SqlConnection(DashboardRepository.ConnectionString))
-            using (var cmd = kind == Chick ? ChickProc(cn, "dbo.usp_ChickOS_Products", areaCode, asOf) : NewProc(cn, "dbo.usp_CustOS_Products", kind))
+            using (var cmd = kind == Chick ? ChickProc(cn, "dbo.usp_ChickOS_Products", areaCode, asOf)
+                                           : LedgerProc(cn, "dbo.usp_PoultryOS_Products", "@AreaCode", areaCode, asOf))
             {
-                if (kind != Chick) AddFilters(cmd, session, areaCode, asOf, authOnly);
                 cn.Open();
                 using (var rd = cmd.ExecuteReader())
                 {
@@ -100,13 +100,8 @@ public static class OutstandingService
             if (custKey == null) return new { ok = false, error = "Customer not specified." };
 
             using (var cn = new SqlConnection(DashboardRepository.ConnectionString))
-            using (var cmd = kind == Chick ? ChickCustomerProc(cn, custKey, asOf) : NewProc(cn, "dbo.usp_CustOS_Customer", kind))
+            using (var cmd = kind == Chick ? ChickCustomerProc(cn, custKey, asOf) : PoultryCustomerProc(cn, custKey, asOf))
             {
-                if (kind != Chick)
-                {
-                    DashboardRepository.AddVarChar(cmd, "@CustKey", 200, custKey);
-                    AddFilters(cmd, session, areaCode, asOf, authOnly);
-                }
                 cn.Open();
                 using (var rd = cmd.ExecuteReader())
                 {
@@ -164,6 +159,23 @@ public static class OutstandingService
     {
         var cmd = new SqlCommand(proc, cn) { CommandType = CommandType.StoredProcedure, CommandTimeout = 180 };
         DashboardRepository.AddVarChar(cmd, "@Station", 50, Clean(station, 50));
+        cmd.Parameters.Add("@AsOf", SqlDbType.Date).Value = DateOrNull(asOf);
+        return cmd;
+    }
+
+    /// <summary>Poultry page: PHOE ledger procedures (Database/10_Poultry_Ledger_Outstanding.sql).</summary>
+    private static SqlCommand LedgerProc(SqlConnection cn, string proc, string filterParam, string filterValue, string asOf)
+    {
+        var cmd = new SqlCommand(proc, cn) { CommandType = CommandType.StoredProcedure, CommandTimeout = 180 };
+        DashboardRepository.AddVarChar(cmd, filterParam, 50, Clean(filterValue, 50));
+        cmd.Parameters.Add("@AsOf", SqlDbType.Date).Value = DateOrNull(asOf);
+        return cmd;
+    }
+
+    private static SqlCommand PoultryCustomerProc(SqlConnection cn, string accCode, string asOf)
+    {
+        var cmd = new SqlCommand("dbo.usp_PoultryOS_Customer", cn) { CommandType = CommandType.StoredProcedure, CommandTimeout = 180 };
+        DashboardRepository.AddVarChar(cmd, "@AccCode", 50, Clean(accCode, 50));
         cmd.Parameters.Add("@AsOf", SqlDbType.Date).Value = DateOrNull(asOf);
         return cmd;
     }

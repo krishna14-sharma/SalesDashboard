@@ -25,10 +25,14 @@
         if (a >= 1e5) return '₹' + (v / 1e5).toFixed(2) + ' L';
         return '₹' + nfInt.format(Math.round(v));
     }
-    function kg(v) {                          // 8.81 L KG / 9,500 KG
-        v = num(v);
-        if (Math.abs(v) >= 1e5) return (v / 1e5).toFixed(2) + ' L KG';
-        return nfInt.format(Math.round(v)) + ' KG';
+    function kg(v) {                          // quantity in tonnes: 1,036 MT / 48.5 MT / 0.95 MT
+        var t = num(v) / 1000, a = Math.abs(t);
+        if (a >= 100) return nfInt.format(Math.round(t)) + ' MT';
+        if (a >= 10) return t.toFixed(1) + ' MT';
+        return t.toFixed(2) + ' MT';
+    }
+    function perKg(sales, qtyKg) {            // average rupees per KG, e.g. "₹39/kg"
+        return num(qtyKg) > 0 ? '\u20B9' + (num(sales) / num(qtyKg)).toFixed(num(sales) / num(qtyKg) < 100 ? 1 : 0) + '/kg' : '';
     }
     function pct(v, d) { return num(v).toFixed(d == null ? 0 : d) + '%'; }
     function iso(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
@@ -158,7 +162,7 @@
         $('#glanceTitle').text(money(k.Sales) + ' of ' + groupLbl + ' sold to ' + nfInt.format(num(k.Customers)) + ' customer' + (num(k.Customers) === 1 ? '' : 's'));
         var cards = [
             { v: money(k.Sales), l: 'Total sales value' },
-            { v: (num(k.QtyKg) >= 1e5 ? (num(k.QtyKg) / 1e5).toFixed(2) + ' lakh' : nfInt.format(num(k.QtyKg))), l: 'KG sold (' + nfInt.format(num(k.QtyKg) / 1000) + ' MT)' },
+            { v: kg(k.QtyKg), l: 'Quantity sold, average ' + perKg(k.Sales, k.QtyKg) },
             { v: top ? money(top.Sales) : '–', l: top ? 'Top customer: ' + who(top) : 'Top customer' },
             { v: best ? money(best.Sales) : '–', l: best ? 'Best month: ' + monName(best.MonthStart) + ' (' + nfInt.format(num(best.Customers)) + ' customers billed)' : 'Best month' },
             { v: pct(k.Top10QtyShare), l: 'Quantity bought by the top ' + Math.min(10, num(k.Customers)) + ' customers' },
@@ -168,7 +172,9 @@
             return '<div class="g-card' + (c.dark ? ' dark' : '') + '"><div class="g-value">' + esc(c.v) + '</div><div class="g-label">' + esc(c.l) + '</div></div>';
         }).join(''));
         var pm = Object.keys(partial).map(function (m) { return monName(m); });
-        $('#glanceNote').text('Source: feed lines of the dispatch memos (AreaDMPoultry) · outstanding as on ' + longDate(to) +
+        var unread = num(k.UnreadSales);
+        $('#glanceNote').text('Source: SALE OF FEED ledger (VENTRY_PHOE), products and KG from the narration · outstanding as on ' + longDate(to) +
+            (unread ? ' · ' + money(unread) + ' of sales had no product in the narration' : '') +
             (pm.length ? ' · ' + pm.join(' and ') + ' ' + (pm.length > 1 ? 'are' : 'is') + ' part of a month' : ''));
     }
 
@@ -190,13 +196,13 @@
         }).join('');
         var labels = months.map(function (m) {
             var key = String(m.MonthStart).slice(0, 10);
-            return '<div class="m-lab"><b>' + monShort(m.MonthStart) + (partial[key] ? '*' : '') + '</b><span>' + kg(m.QtyKg) + '</span></div>';
+            return '<div class="m-lab"><b>' + monShort(m.MonthStart) + (partial[key] ? '*' : '') + '</b><span>' + kg(m.QtyKg) + '</span><span>' + perKg(m.Sales, m.QtyKg) + '</span></div>';
         }).join('');
         $('#months').html(cols);
         if (!$('#months').next('.m-labels').length) $('#months').after('<div class="m-labels"></div>');
         $('#months').next('.m-labels').html(labels);
         var pm = Object.keys(partial);
-        $('#monthNote').text('Sales in ₹ ' + unit + '; quantity below each month' +
+        $('#monthNote').text('Sales in ₹ ' + unit + '; below each month: quantity in tonnes (MT) and average \u20B9 per kg' +
             (pm.length ? ' · *' + pm.map(function (m) { return monName(m); }).join(', ') + ' ' + (pm.length > 1 ? 'are' : 'is') + ' part of a month (up to ' + longDate(to).replace(/ \d{4}$/, '') + ')' : ''));
     }
 
@@ -264,7 +270,7 @@
         $('#qtyRank').html(top.map(function (x) {
             return '<li><span class="who" title="' + esc(who(x)) + '">' + esc(who(x)) + '</span><span class="track"><span class="bar" style="width:' + (num(x.QtyKg) * 82 / max).toFixed(1) + '%"></span><span class="val">' + kg(x.QtyKg) + '</span></span></li>';
         }).join(''));
-        $('#qtyNote').text(n ? 'L KG = lakh KG · ' + who(top[0]) + ' alone: ' + pct(share(num(top[0].QtyKg), num(k.QtyKg)), 1) + ' of quantity, ' + money(top[0].Sales) + ' of sales' : '');
+        $('#qtyNote').text(n ? 'MT = tonnes · ' + who(top[0]) + ' alone: ' + pct(share(num(top[0].QtyKg), num(k.QtyKg)), 1) + ' of quantity, ' + money(top[0].Sales) + ' of sales' : '');
     }
 
     function osTag(c, to) {
@@ -294,7 +300,7 @@
         }).join(''));
         var topSum = top.reduce(function (s, x) { return s + num(x.Outstanding); }, 0);
         $('#osNote').text('L = lakh · These ' + top.length + ' customers hold ' + pct(share(topSum, total)) + ' of total outstanding · ' + c.length + ' customers have dues in all · ' +
-            'outstanding is as on ' + longDate(to) + ' and covers all poultry products, as receipts are not recorded per product');
+            'outstanding is the customer\u2019s balance in the PHOE accounts ledger as on ' + longDate(to) + ' (opening + bills \u2212 receipts)');
     }
 
     function renderPoints(k, to) {
@@ -323,13 +329,13 @@
         return {
             customers: { sort: 'Sales', file: 'customers', rows: data.customers || [], cols: [
                 { k: 'Code', l: 'Code' }, { k: 'CName', l: 'Customer' }, { k: 'Area', l: 'Area' }, { k: 'Salesperson', l: 'Salesperson' },
-                { k: 'Sales', l: 'Sales', t: 'money' }, { k: 'QtyKg', l: 'Qty (KG)', t: 'int' }, { k: 'DMs', l: 'DMs', t: 'int' }, { k: 'Months', l: 'Months billed', t: 'int', noTotal: true },
+                { k: 'Sales', l: 'Sales', t: 'money' }, { k: 'QtyKg', l: 'Qty (MT)', t: 'mt' }, { k: 'DMs', l: 'Bills', t: 'int' }, { k: 'Months', l: 'Months billed', t: 'int', noTotal: true },
                 { k: 'LastFeedDate', l: 'Last feed bill', t: 'date' }, { k: 'Outstanding', l: 'Outstanding', t: 'money' }, { k: 'MaxDays', l: 'Oldest due (days)', t: 'int', noTotal: true }] },
             months: { sort: 'MonthStart', dir: 1, file: 'month-wise', rows: (data.monthly || []).map(function (m) { return $.extend({ AvgRate: num(m.QtyKg) ? num(m.Sales) / num(m.QtyKg) : 0 }, m); }), cols: [
-                { k: 'MonthStart', l: 'Month', t: 'month' }, { k: 'Sales', l: 'Sales', t: 'money' }, { k: 'QtyKg', l: 'Qty (KG)', t: 'int' },
-                { k: 'AvgRate', l: 'Avg ₹/KG', t: 'money', noTotal: true }, { k: 'Customers', l: 'Customers billed', t: 'int', noTotal: true }, { k: 'DMs', l: 'DMs', t: 'int' }] },
+                { k: 'MonthStart', l: 'Month', t: 'month' }, { k: 'Sales', l: 'Sales', t: 'money' }, { k: 'QtyKg', l: 'Qty (MT)', t: 'mt' },
+                { k: 'AvgRate', l: 'Avg ₹/KG', t: 'money', noTotal: true }, { k: 'Customers', l: 'Customers billed', t: 'int', noTotal: true }, { k: 'DMs', l: 'Bills', t: 'int' }] },
             products: { sort: 'Sales', file: 'products', rows: data.products || [], cols: [
-                { k: 'Product', l: 'Product' }, { k: 'Grp', l: 'Feed type' }, { k: 'Sales', l: 'Sales', t: 'money' }, { k: 'QtyKg', l: 'Qty (KG)', t: 'int' },
+                { k: 'Product', l: 'Product' }, { k: 'Grp', l: 'Feed type' }, { k: 'Sales', l: 'Sales', t: 'money' }, { k: 'QtyKg', l: 'Qty (MT)', t: 'mt' },
                 { k: 'QtyNos', l: 'Bags / nos', t: 'int' }, { k: 'AvgRate', l: 'Avg ₹/KG', t: 'money', noTotal: true }, { k: 'Customers', l: 'Customers', t: 'int', noTotal: true }] },
             custmonth: (function () {
                 var map = {};
@@ -345,11 +351,12 @@
             })()
         };
     }
-    var NUMERIC = { money: 1, int: 1 };
+    var NUMERIC = { money: 1, int: 1, mt: 1 };
     function cell(c, v) {
         switch (c.t) {
             case 'money': return num(v) ? nf2.format(num(v)) : '<span class="text-muted">–</span>';
             case 'int': return num(v) ? nfInt.format(num(v)) : '<span class="text-muted">–</span>';
+            case 'mt': return num(v) ? nf2.format(num(v) / 1000) : '<span class="text-muted">–</span>';   // stored in KG, shown in tonnes
             case 'date': return dmy(v);
             case 'month': return monName(v) + ' ' + parse(v).getFullYear();
             default: return esc(v);
@@ -386,7 +393,7 @@
         var q = function (v) { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
         var lines = [D.cols.map(function (c) { return q(c.l); }).join(',')];
         currentRows(D).forEach(function (r) {
-            lines.push(D.cols.map(function (c) { var v = r[c.k]; if (c.t === 'date') v = dmy(v); if (c.t === 'month') v = monName(v) + ' ' + parse(v).getFullYear(); return q(v); }).join(','));
+            lines.push(D.cols.map(function (c) { var v = r[c.k]; if (c.t === 'mt') v = (num(v) / 1000).toFixed(3); if (c.t === 'date') v = dmy(v); if (c.t === 'month') v = monName(v) + ' ' + parse(v).getFullYear(); return q(v); }).join(','));
         });
         var blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
         var a = document.createElement('a');

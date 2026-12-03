@@ -8,7 +8,8 @@
     var cfg = window.OS_CONFIG || { pageUrl: 'ChickOutstanding.aspx', kind: 'CHICK', title: 'Customer Outstanding' };
     var KIND = cfg.kind;
     var BY_HATCH = KIND === 'CHICK';          // chick supplies are aged from the hatch date
-    var LEDGER = !!cfg.ledger;                // chick page: PrintData bills + VENTRY ledger + ACC_HEAD opening
+    var LEDGER = !!cfg.ledger;                // outstanding from the accounts ledger (chick: PHHA, poultry: PHOE)
+    var STATION = LEDGER && KIND === 'CHICK'; // chick page filters by PrintData station instead of area
     function billLabel(x) {
         if (!LEDGER) return 'DM ' + x.DMNo;
         return /^\d+$/.test(String(x.DMNo)) ? 'Bill ' + x.DMNo : String(x.DMNo);
@@ -108,7 +109,7 @@
         state.areaCode = $('#ddlArea').val() || '';
         state.asOf = $('#txtAsOf').val() || today;
         state.authOnly = $('#ddlAuth').val() === '1';
-        var hint = [LEDGER ? '' : (state.session || 'All sessions'), state.areaCode ? $('#ddlArea option:selected').text() : (LEDGER ? 'All stations' : 'All areas'), 'as on ' + fDate(state.asOf)].filter(Boolean);
+        var hint = [LEDGER ? '' : (state.session || 'All sessions'), state.areaCode ? $('#ddlArea option:selected').text() : (STATION ? 'All stations' : 'All areas'), 'as on ' + fDate(state.asOf)].filter(Boolean);
         $('#filterHint').text('· ' + hint.join(' · '));
     }
 
@@ -120,7 +121,7 @@
                 if (LEDGER && f.ledgerFrom) $('#filterHint').attr('title', 'Ledger ' + fDate(f.ledgerFrom) + ' to ' + fDate(f.ledgerTo));
                 var $s = $('#ddlSession').empty().append('<option value="">All sessions</option>');
                 (f.sessions || []).forEach(function (s) { $s.append($('<option>').val(s).text(s)); });
-                var $a = $('#ddlArea').empty().append('<option value="">' + (LEDGER ? 'All stations' : 'All areas') + '</option>');
+                var $a = $('#ddlArea').empty().append('<option value="">' + (STATION ? 'All stations' : 'All areas') + '</option>');
                 (f.areas || []).forEach(function (a) {
                     $a.append($('<option>').val(a.AreaCode).text(a.Area ? a.Area + ' (' + a.AreaCode + ')' : a.AreaCode));
                 });
@@ -171,6 +172,10 @@
     }
 
     function renderProducts() {
+        if (LEDGER && KIND === 'POULTRY') {
+            $('#productSection, #ddlProduct').addClass('d-none');
+            return;
+        }
         var rows = prod.products || [];
         var totOs = rows.reduce(function (s, r) { return s + num(r.Outstanding); }, 0);
         var totSales = rows.reduce(function (s, r) { return s + num(r.Sales); }, 0);
@@ -349,7 +354,7 @@
 
     function renderAreas() {
         var rows = data.areas || [];
-        var head = '<tr><th>' + (LEDGER ? 'Station' : 'Area') + '</th><th class="num">Cust. with dues</th><th class="num">Outstanding</th>' +
+        var head = '<tr><th>' + (STATION ? 'Station' : 'Area') + '</th><th class="num">Cust. with dues</th><th class="num">Outstanding</th>' +
             BUCKETS.map(function (b) { return '<th class="num"><span class="dot" style="background:' + b.color + '"></span>' + b.short + '</th>'; }).join('') +
             '<th class="num">Advance</th><th class="num">Received</th></tr>';
         var body = rows.length ? rows.map(function (r) {
@@ -594,6 +599,8 @@
 
         renderBills();
         renderCustProducts();
+        var hasLines = (cust.detail.lines || []).length > 0;
+        $('#custTabs [data-pane="prods"]').closest('li').toggleClass('d-none', !hasLines);
         renderPayments();
         renderStatement();
     }
@@ -865,14 +872,17 @@
         $('#custModal').on('hidden.bs.modal', function () { cust.key = null; cust.detail = null; });
 
         if (window.matchMedia('(max-width: 575.98px)').matches) $('#filterBody').removeClass('show');
-        $('#ageFromLbl').text(LEDGER ? 'hatch date (opening balance and other ledger entries from their voucher date)'
+        $('#ageFromLbl').text(STATION ? 'hatch date (opening balance and other ledger entries from their voucher date)'
+                              : LEDGER ? 'voucher date in the accounts ledger (opening balance counts as the oldest)'
                               : BY_HATCH ? 'hatch date (DM date if no hatch date)' : 'DM date');
         if (LEDGER) {
             // ledger covers one financial year and has no "authorised" flag: hide those filters
             $('#ddlSession, #ddlAuth').closest('[class*="col-"]').addClass('d-none');
-            $('label[for="ddlArea"]').text('Station');
-            $('#areaBody').closest('section').find('.panel-head h3').text('Station-wise aging');
-            $('#ddlArea option:first').text('All stations');
+            if (STATION) {
+                $('label[for="ddlArea"]').text('Station');
+                $('#areaBody').closest('section').find('.panel-head h3').text('Station-wise aging');
+                $('#ddlArea option:first').text('All stations');
+            }
             $('#ddlArea').closest('[class*="col-"]').removeClass('col-lg-3').addClass('col-lg-4');
         }
 

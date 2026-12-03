@@ -1,12 +1,17 @@
 ﻿/* =====================================================================
    Feed Sale Review  -  Database objects (FeedReview.aspx)
    Source : dbo.AreaDMPoultry + dbo.AreaDMPoultry_det (feed lines only)
-            outstanding from dbo.fn_CustOS_Allocated (03_Customer_Outstanding.sql)
+            outstanding from the PHOE accounts ledger (VENTRY_PHOE_2627 + ACC_HEAD_PHOE_2627)
    Run 03_Customer_Outstanding.sql first. Safe to re-run.
 
    WHICH LINES ARE "FEED"      -> dbo.fn_Feed_IsFeed   (edit the rules there)
    BROILER / LAYER / SONALI    -> dbo.fn_Feed_Group    (edit the rules there)
    SALESPERSON                 -> table dbo.FeedSalesperson (fill it in, see below)
+   OUTSTANDING                 -> the PHOE accounts ledger (AreaTrPoultry has no feed payments):
+                                  dbo.vw_FeedLedger   -> VENTRY_PHOE_2627   (debits / credits)
+                                  dbo.vw_FeedAccounts -> ACC_HEAD_PHOE_2627 (opening balance, name, city)
+                                  Change both table names when the financial year changes.
+                                  Customer link: AreaDMPoultry.Code = account_code / Acc_head_code.
    ===================================================================== */
 SET ANSI_NULLS ON;
 SET QUOTED_IDENTIFIER ON;
@@ -39,6 +44,30 @@ IF OBJECT_ID('dbo.usp_FeedReview_Filters', 'P') IS NOT NULL DROP PROCEDURE dbo.u
 IF OBJECT_ID('dbo.fn_Feed_Lines', 'IF')       IS NOT NULL DROP FUNCTION dbo.fn_Feed_Lines;
 IF OBJECT_ID('dbo.fn_Feed_IsFeed', 'FN')      IS NOT NULL DROP FUNCTION dbo.fn_Feed_IsFeed;
 IF OBJECT_ID('dbo.fn_Feed_Group', 'FN')       IS NOT NULL DROP FUNCTION dbo.fn_Feed_Group;
+IF OBJECT_ID('dbo.vw_FeedLedger', 'V')        IS NOT NULL DROP VIEW dbo.vw_FeedLedger;
+IF OBJECT_ID('dbo.vw_FeedAccounts', 'V')      IS NOT NULL DROP VIEW dbo.vw_FeedAccounts;
+GO
+
+/* ---------------------------------------------------------------------
+   1b. PHOE accounts of the current financial year (feed outstanding).
+       Use ONE year: each year's table carries its own opening balance.
+       If VENTRY_PHOE also holds opening-balance vouchers, set the two
+       opening columns in vw_FeedAccounts to 0 so it is not counted twice.
+   --------------------------------------------------------------------- */
+CREATE VIEW dbo.vw_FeedLedger
+AS
+SELECT  Acc_head_code, Acc_head, Vou_type, Vou_no, Vou_date, dramt, cramt, Pay_mode, Cheque_no, Narration, Group_name, id
+FROM    dbo.VENTRY_PHOE_2627;
+GO
+
+CREATE VIEW dbo.vw_FeedAccounts
+AS
+SELECT  AccCode   = account_code,
+        AccName   = account_head_name,
+        City      = city,
+        OpeningDr = ISNULL(opening_dr, 0),
+        OpeningCr = ISNULL(opening_cr, 0)
+FROM    dbo.ACC_HEAD_PHOE_2627;
 GO
 
 /* ---------------------------------------------------------------------
@@ -98,10 +127,15 @@ RETURN
             Amount   = ISNULL(d.Amount, 0),
             /* sales value = amount + tax (feed is normally nil-rated, so tax is 0) */
             Sales    = CAST(ISNULL(d.Amount, 0) + ISNULL(d.TaxValue, 0) AS decimal(18, 2))
-    FROM    dbo.AreaDMPoultry h
+    FROM   (/* one header per DM: if the same DMNo + session + area was saved twice,
+               its lines would otherwise be counted twice (double KG and sales) */
+            SELECT x.*, rn = ROW_NUMBER() OVER (PARTITION BY x.DMNo, x.[session], x.AreaCode ORDER BY x.id DESC)
+            FROM dbo.AreaDMPoultry x
+           ) h
     JOIN    dbo.AreaDMPoultry_det d
             ON d.DMNo = h.DMNo AND d.[Session] = h.[session] AND d.AreaCode = h.AreaCode
-    WHERE   h.DMDate IS NOT NULL
+    WHERE   h.rn = 1
+      AND   h.DMDate IS NOT NULL
       AND  (@From IS NULL OR h.DMDate >= @From)
       AND  h.DMDate < DATEADD(DAY, 1, CAST(@To AS datetime))
       AND  (@AreaCode IS NULL OR h.AreaCode = @AreaCode)
@@ -132,8 +166,8 @@ GO
    5. The review - 7 result sets
       @From / @To : the period (inclusive)
       @FeedGroup  : 'Broiler' | 'Layer' | 'Sonali' | 'Other' | NULL (all)
-      Outstanding is as on @To for every feed customer (all poultry
-      products, because receipts are not recorded per product).
+      Outstanding is as on @To for every feed customer: their balance in
+      the PHOE accounts ledger (VENTRY_PHOE + opening from ACC_HEAD_PHOE).
    --------------------------------------------------------------------- */
 CREATE PROCEDURE dbo.usp_FeedReview
     @From      date,
@@ -156,19 +190,58 @@ BEGIN
     /* feed customers (bought feed at any time up to @To) and their outstanding as on @To */
     SELECT DISTINCT CustKey INTO #fc FROM dbo.fn_Feed_Lines(NULL, @To, @AreaCode);
 
-    SELECT  a.CustKey,
-            Outstanding = SUM(CASE WHEN a.Outstanding > 0 THEN a.Outstanding ELSE 0 END),
-            B0 = SUM(CASE WHEN a.Bucket = 0 AND a.Outstanding > 0 THEN a.Outstanding ELSE 0 END),
-            B1 = SUM(CASE WHEN a.Bucket = 1 AND a.Outstanding > 0 THEN a.Outstanding ELSE 0 END),
-            B2 = SUM(CASE WHEN a.Bucket = 2 AND a.Outstanding > 0 THEN a.Outstanding ELSE 0 END),
-            B3 = SUM(CASE WHEN a.Bucket = 3 AND a.Outstanding > 0 THEN a.Outstanding ELSE 0 END),
-            B4 = SUM(CASE WHEN a.Bucket = 4 AND a.Outstanding > 0 THEN a.Outstanding ELSE 0 END),
-            MaxDays = MAX(CASE WHEN a.Outstanding > 0 THEN a.Days END),
-            Code = MAX(a.Code), CName = MAX(a.CName), Area = MAX(a.Area), AreaCode = MAX(a.AreaCode)
+    /* ---- outstanding from the PHOE ledger as on @To ----
+       opening balance (ACC_HEAD) + debits - credits; credits are adjusted
+       against the oldest debits first (opening balance first), and what is
+       left on each debit is aged from its voucher date. */
+    DECLARE @FYStart date = (SELECT MIN(Vou_date) FROM dbo.vw_FeedLedger);
+    SET @FYStart = ISNULL(@FYStart, @To);
+    SET @FYStart = DATEFROMPARTS(YEAR(@FYStart) - CASE WHEN MONTH(@FYStart) < 4 THEN 1 ELSE 0 END, 4, 1);
+
+    SELECT  AccCode = l.Acc_head_code, l.Vou_type, l.Vou_no,
+            VouDate = CAST(MIN(l.Vou_date) AS date),
+            Dr = SUM(ISNULL(l.dramt, 0)), Cr = SUM(ISNULL(l.cramt, 0))
+    INTO    #lv
+    FROM    dbo.vw_FeedLedger l
+    JOIN    #fc ON #fc.CustKey = l.Acc_head_code
+    WHERE   l.Vou_date < DATEADD(DAY, 1, CAST(@To AS datetime))
+    GROUP BY l.Acc_head_code, l.Vou_type, l.Vou_no;
+
+    INSERT  #lv (AccCode, Vou_type, Vou_no, VouDate, Dr, Cr)
+    SELECT  a.AccCode, 'Opening', 'Balance b/f', @FYStart, a.OpeningDr, a.OpeningCr
+    FROM    dbo.vw_FeedAccounts a
+    JOIN    #fc ON #fc.CustKey = a.AccCode
+    WHERE   a.OpeningDr <> a.OpeningCr AND @FYStart <= @To;
+
+    ;WITH D AS (SELECT AccCode, Vou_type, Vou_no, VouDate, Amount = Dr - Cr FROM #lv WHERE Dr > Cr),
+          C AS (SELECT D.*, Cum = SUM(D.Amount) OVER (PARTITION BY D.AccCode
+                         ORDER BY D.VouDate, CASE WHEN D.Vou_type = 'Opening' THEN 0 ELSE 1 END, D.Vou_type, D.Vou_no ROWS UNBOUNDED PRECEDING)
+                FROM D),
+          P AS (SELECT AccCode, Paid = SUM(Cr - Dr) FROM #lv WHERE Cr > Dr GROUP BY AccCode)
+    SELECT  C.AccCode,
+            Outstanding = C.Amount - x.Adj,
+            Days = DATEDIFF(DAY, C.VouDate, @To)
+    INTO    #la
+    FROM    C
+    LEFT JOIN P ON P.AccCode = C.AccCode
+    CROSS APPLY (SELECT Paid = ISNULL(P.Paid, 0)) pp
+    CROSS APPLY (SELECT Adj = CASE WHEN pp.Paid >= C.Cum            THEN C.Amount
+                                   WHEN pp.Paid <= C.Cum - C.Amount THEN 0
+                                   ELSE pp.Paid - (C.Cum - C.Amount) END) x;
+
+    SELECT  CustKey = la.AccCode,
+            Outstanding = SUM(CASE WHEN la.Outstanding > 0 THEN la.Outstanding ELSE 0 END),
+            B0 = SUM(CASE WHEN la.Days <= 30                     AND la.Outstanding > 0 THEN la.Outstanding ELSE 0 END),
+            B1 = SUM(CASE WHEN la.Days BETWEEN 31 AND 60         AND la.Outstanding > 0 THEN la.Outstanding ELSE 0 END),
+            B2 = SUM(CASE WHEN la.Days BETWEEN 61 AND 90         AND la.Outstanding > 0 THEN la.Outstanding ELSE 0 END),
+            B3 = SUM(CASE WHEN la.Days BETWEEN 91 AND 180        AND la.Outstanding > 0 THEN la.Outstanding ELSE 0 END),
+            B4 = SUM(CASE WHEN la.Days > 180                     AND la.Outstanding > 0 THEN la.Outstanding ELSE 0 END),
+            MaxDays = MAX(CASE WHEN la.Outstanding > 0 THEN la.Days END),
+            Code = la.AccCode, CName = MAX(ISNULL(ac.AccName, '')), Area = MAX(ISNULL(ac.City, '')), AreaCode = ''
     INTO    #os
-    FROM    dbo.fn_CustOS_Allocated('POULTRY', NULL, @AreaCode, @To, 0) a
-    JOIN    #fc ON #fc.CustKey = a.CustKey
-    GROUP BY a.CustKey;
+    FROM    #la la
+    LEFT JOIN dbo.vw_FeedAccounts ac ON ac.AccCode = la.AccCode
+    GROUP BY la.AccCode;
 
     /* last feed billing per customer (any time up to @To) */
     SELECT CustKey, LastFeedDate = MAX(DMDate) INTO #last

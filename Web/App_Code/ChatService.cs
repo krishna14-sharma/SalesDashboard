@@ -188,7 +188,7 @@ public static class ChatService
             r.Text(Bold(m.Poultry.Name) + " (" + m.Poultry.Code + Area(m.Poultry) + ") — poultry products: " +
                    (os > 0 ? "owes " + Bold(Inr(os)) : adv > 0 ? "has an advance of " + Bold(Inr(adv)) : "nothing due") +
                    " as on " + LongDate(Today) + ".");
-            if (os > 0) r.Stats(BucketStats(c), "Aged from the DM date");
+            if (os > 0) r.Stats(BucketStats(c), "Aged from the voucher date (ledger)");
             var extra = new List<string>();
             if (S(c, "OldestDue") != "") extra.Add("Oldest unpaid supply " + Dmy(S(c, "OldestDue")) + " (" + I(c, "MaxDays") + " days).");
             if (S(c, "LastPayDate") != "") extra.Add("Last payment " + Inr(D(c, "LastPayAmt")) + " on " + Dmy(S(c, "LastPayDate")) + ".");
@@ -322,18 +322,16 @@ public static class ChatService
     {
         q.ContextDomain = "poultry";
         string area = q.PoultryArea;
-        var sets = Exec("dbo.usp_CustOS_Summary", c =>
+        var sets = Exec("dbo.usp_PoultryOS_Summary", c =>
         {
-            c.Parameters.Add("@Kind", SqlDbType.VarChar, 10).Value = "POULTRY";
-            Str(c, "@Session", 50, null); Str(c, "@AreaCode", 50, area);
-            c.Parameters.Add("@AsOf", SqlDbType.Date).Value = Today; c.Parameters.Add("@AuthOnly", SqlDbType.Bit).Value = false;
+            Str(c, "@AreaCode", 50, area); c.Parameters.Add("@AsOf", SqlDbType.Date).Value = Today;
         });
         var k = First(sets[0]);
         var rows = sets[1].Where(x => D(x, "Outstanding") > 0).ToList();
         string where = area != null ? " in " + AreaName(area) : "";
         if (q.OverDays > 0)
         {
-            OverDaysAnswer(r, "Poultry products", where, rows, k, q.OverDays, "DM date");
+            OverDaysAnswer(r, "Poultry products", where, rows, k, q.OverDays, "voucher date");
             r.Link("Open poultry outstanding", "PoultryOutstanding.aspx");
             r.Suggest("Top 10 poultry dues"); r.Suggest("Chick dues over " + q.OverDays + " days");
             return;
@@ -341,7 +339,7 @@ public static class ChatService
         decimal os = D(k, "Outstanding");
         r.Text("Poultry products outstanding" + where + ": " + Bold(Inr(os)) + " from " + N(D(k, "CustomersWithDue")) + " customers. Over 90 days: " +
                Inr(D(k, "B3") + D(k, "B4")) + " (" + Pct(D(k, "B3") + D(k, "B4"), os) + ").");
-        r.Stats(BucketStats(k), "Aged from the DM date");
+        r.Stats(BucketStats(k), "Aged from the voucher date (ledger)");
         TopDueTable(r, rows, q.TopN, "Area");
         r.Link("Open poultry outstanding", "PoultryOutstanding.aspx");
         r.Suggest("Poultry dues over 180 days"); r.Suggest("Top 10 chick dues");
@@ -377,12 +375,11 @@ public static class ChatService
         }
         if (q.Poultry || !q.Chick)
         {
-            var k = First(Exec("dbo.usp_CustOS_Summary", c =>
+            var k = First(Exec("dbo.usp_PoultryOS_Summary", c =>
             {
-                c.Parameters.Add("@Kind", SqlDbType.VarChar, 10).Value = "POULTRY"; Str(c, "@Session", 50, null); Str(c, "@AreaCode", 50, q.PoultryArea);
-                c.Parameters.Add("@AsOf", SqlDbType.Date).Value = Today; c.Parameters.Add("@AuthOnly", SqlDbType.Bit).Value = false;
+                Str(c, "@AreaCode", 50, q.PoultryArea); c.Parameters.Add("@AsOf", SqlDbType.Date).Value = Today;
             })[0]);
-            lines.Add(new object[] { "Poultry products (all time)", Inr(D(k, "Received")), Inr(D(k, "Billed")), Pct(D(k, "Received"), D(k, "Billed")) });
+            lines.Add(new object[] { "Poultry products (ledger, this FY)", Inr(D(k, "Received")), Inr(D(k, "Billed")), Pct(D(k, "Received"), D(k, "Billed")) });
         }
         if (q.Period.Given)
         {
@@ -504,11 +501,7 @@ public static class ChatService
     {
         q.ContextDomain = "feed";
         string grp = q.FeedGroup;
-        var sets = Exec("dbo.usp_FeedReview", c =>
-        {
-            c.Parameters.Add("@From", SqlDbType.Date).Value = q.Period.From; c.Parameters.Add("@To", SqlDbType.Date).Value = q.Period.To;
-            Str(c, "@AreaCode", 50, q.PoultryArea); Str(c, "@FeedGroup", 20, grp);
-        });
+        var sets = FeedSets(q.Period.From, q.Period.To, q.PoultryArea, grp);
         var k = First(sets[0]);
         string what = (grp != null ? grp + " feed" : "Feed");
 
@@ -527,7 +520,7 @@ public static class ChatService
         else if (duesOnly)
         {
             var dues = sets[5].Where(x => D(x, "Outstanding") > 0).OrderByDescending(x => D(x, "Outstanding")).ToList();
-            r.Text("Feed customers' outstanding as on " + LongDate(q.Period.To) + ": " + Bold(Inr(D(k, "Outstanding"))) + " from " + Plural(dues.Count, "customer") + " (all poultry products).");
+            r.Text("Feed customers' outstanding as on " + LongDate(q.Period.To) + ": " + Bold(Inr(D(k, "Outstanding"))) + " from " + Plural(dues.Count, "customer") + " (PHOE accounts ledger balance).");
             r.Table(new[] { "Customer", "Outstanding", "Feed billed in period", "Last feed bill" },
                 dues.Take(q.TopN).Select(x => new object[] { S(x, "CName") + (S(x, "Area") != "" ? ", " + S(x, "Area") : ""), Inr(D(x, "Outstanding")), Inr(D(x, "Sales")), Dmy(S(x, "LastFeedDate")) }).ToList(),
                 new[] { "", "num", "num", "" });
@@ -536,7 +529,7 @@ public static class ChatService
         {
             var months = sets[1];
             var best = months.OrderByDescending(x => D(x, "Sales")).FirstOrDefault();
-            r.Text(what + " sales " + q.Period.Label + ": " + Bold(Inr(D(k, "Sales"))) + " — " + Kg(D(k, "QtyKg")) + " (" + N(D(k, "QtyKg") / 1000m) + " MT) to " +
+            r.Text(what + " sales " + q.Period.Label + ": " + Bold(Inr(D(k, "Sales"))) + " — " + Kg(D(k, "QtyKg")) + (D(k, "QtyKg") > 0 ? " at ₹" + (D(k, "Sales") / D(k, "QtyKg")).ToString("0.0", IN) + "/kg" : "") + " to " +
                    N(D(k, "Customers")) + " customers." + (best != null && months.Count > 1 ? " Best month: " + MonthName(S(best, "MonthStart")) + " at " + Inr(D(best, "Sales")) + "." : "") +
                    " Top 10 customers took " + D(k, "Top10QtyShare").ToString("0", IN) + "% of the quantity.");
             if (!top && grp == null && sets[2].Count > 0)
@@ -578,10 +571,9 @@ public static class ChatService
     {
         return Cached("chat-poultry-cust", () =>
         {
-            var rows = Exec("dbo.usp_CustOS_Summary", c =>
+            var rows = Exec("dbo.usp_PoultryOS_Summary", c =>
             {
-                c.Parameters.Add("@Kind", SqlDbType.VarChar, 10).Value = "POULTRY"; Str(c, "@Session", 50, null); Str(c, "@AreaCode", 50, null);
-                c.Parameters.Add("@AsOf", SqlDbType.Date).Value = Today; c.Parameters.Add("@AuthOnly", SqlDbType.Bit).Value = false;
+                Str(c, "@AreaCode", 50, null); c.Parameters.Add("@AsOf", SqlDbType.Date).Value = Today;
             })[1];
             return rows.Select(x => MakeRef(x, "poultry")).ToList();
         });
@@ -945,6 +937,9 @@ public static class ChatService
 
     /// <summary>Runs a stored procedure and returns its result sets. Replaceable so the assistant can be tested without a database.</summary>
     public static Func<string, Action<SqlCommand>, List<List<Dictionary<string, object>>>> Executor = ExecDb;
+    /// <summary>Feed review sets (ledger + narration), replaceable in tests.</summary>
+    public static Func<DateTime, DateTime, string, string, List<List<Dictionary<string, object>>>> FeedSets =
+        (from, to, area, grp) => FeedReviewService.BuildSets(from, to, area, grp);
 
     private static List<List<Dictionary<string, object>>> Exec(string proc, Action<SqlCommand> addParams)
     {
@@ -1023,7 +1018,14 @@ public static class ChatService
         return "₹" + v.ToString("#,##0", IN);
     }
     private static string N(decimal v) { return v.ToString("#,##0", IN); }
-    private static string Kg(decimal v) { return v >= 100000m ? (v / 100000m).ToString("0.00", IN) + " lakh KG" : v.ToString("#,##0", IN) + " KG"; }
+    /// <summary>Quantity stored in KG, shown in tonnes (MT).</summary>
+    private static string Kg(decimal v)
+    {
+        decimal t = v / 1000m;
+        if (Math.Abs(t) >= 100) return t.ToString("#,##0", IN) + " MT";
+        if (Math.Abs(t) >= 10) return t.ToString("0.0", IN) + " MT";
+        return t.ToString("0.00", IN) + " MT";
+    }
     private static string Pct(decimal part, decimal whole) { return whole != 0 ? (part * 100 / whole).ToString("0.0", IN) + "%" : "–"; }
     private static string Bold(string s) { return "**" + s + "**"; }
     private static string Plural(int n, string word) { return n.ToString("#,##0", IN) + " " + word + (n == 1 ? "" : "s"); }

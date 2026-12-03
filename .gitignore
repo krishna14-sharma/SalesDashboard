@@ -1,0 +1,15 @@
+# Visual Studio / build output
+.vs/
+bin/
+obj/
+packages/
+*.user
+*.suo
+*.cache
+*.log
+Thumbs.db
+Desktop.ini
+
+# Private settings - keep passwords off GitHub
+Web/ConnectionStrings.config
+Web/AppSettings.private.config

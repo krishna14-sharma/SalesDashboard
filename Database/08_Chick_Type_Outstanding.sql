@@ -6,8 +6,10 @@
    Safe to re-run. SQL Server 2012 or later.
 
    How it works
-     1. Chick customers = account codes (PrintData.AccCode) that have a
-        Broiler / Layer / Cockrel bill line.
+     1. Chick customers = accounts of the CUSTOMER group in
+        ACC_HEAD_PHHA_2627 (dbo.vw_ChickCustomers), the same list as the
+        trial balance "Customer" option. PrintData supplies their chick
+        bills (type, hatch date, qty, rate).
      2. Each customer's ledger entries are grouped by voucher
         (Vou_type + Vou_no). A voucher whose debit is bigger than its credit
         is a "debit" (bill, opening balance, journal...); the other way round
@@ -47,6 +49,7 @@ IF OBJECT_ID('dbo.usp_ChickOS_Products', 'P')   IS NOT NULL DROP PROCEDURE dbo.u
 IF OBJECT_ID('dbo.usp_ChickOS_Customer', 'P')   IS NOT NULL DROP PROCEDURE dbo.usp_ChickOS_Customer;
 IF OBJECT_ID('dbo.usp_ChickOS_Summary', 'P')    IS NOT NULL DROP PROCEDURE dbo.usp_ChickOS_Summary;
 IF OBJECT_ID('dbo.usp_ChickLedger_Fill', 'P')   IS NOT NULL DROP PROCEDURE dbo.usp_ChickLedger_Fill;
+IF OBJECT_ID('dbo.vw_ChickCustomers', 'V')      IS NOT NULL DROP VIEW dbo.vw_ChickCustomers;
 IF OBJECT_ID('dbo.vw_ChickAccounts', 'V')       IS NOT NULL DROP VIEW dbo.vw_ChickAccounts;
 IF OBJECT_ID('dbo.vw_ChickBillLines', 'V')      IS NOT NULL DROP VIEW dbo.vw_ChickBillLines;
 IF OBJECT_ID('dbo.vw_ChickLedger', 'V')         IS NOT NULL DROP VIEW dbo.vw_ChickLedger;
@@ -84,6 +87,20 @@ SELECT  AccCode     = a.account_code,
         OpeningDr   = ISNULL(a.opening_dr, 0),
         OpeningCr   = ISNULL(a.opening_cr, 0)
 FROM    dbo.ACC_HEAD_PHHA_2627 a;
+GO
+
+/* ---------------------------------------------------------------------
+   1c. Which accounts are chick customers: the CUSTOMER group, the same
+       list your trial balance shows with the "Customer" option.
+       Internal parties, sales, bank and other ledgers are left out.
+       EDIT HERE if your customer group has another name, or add more
+       groups:  WHERE UPPER(LTRIM(RTRIM(a.GroupName))) IN ('CUSTOMER', '...')
+   --------------------------------------------------------------------- */
+CREATE VIEW dbo.vw_ChickCustomers
+AS
+SELECT  a.*
+FROM    dbo.vw_ChickAccounts a
+WHERE   UPPER(LTRIM(RTRIM(a.GroupName))) = 'CUSTOMER';
 GO
 
 /* ---------------------------------------------------------------------
@@ -128,27 +145,31 @@ BEGIN
       AND  (@AccCode IS NULL OR b.AccCode = @AccCode)
     OPTION (RECOMPILE);
 
-    /* chick customers + last hatch / bill per type */
-    INSERT #cust (AccCode, AccName, Station, BrHatch, LyHatch, CkHatch, BrBill, LyBill, CkBill, LastHatch, LastBill)
-    SELECT  AccCode,
-            AccName  = MAX(ISNULL(AccName, '')),
-            Station  = MAX(ISNULL(Station, '')),
-            BrHatch  = CAST(MAX(CASE WHEN ChickType = 'Broiler' THEN HatchDate END) AS date),
-            LyHatch  = CAST(MAX(CASE WHEN ChickType = 'Layer'   THEN HatchDate END) AS date),
-            CkHatch  = CAST(MAX(CASE WHEN ChickType = 'Cockrel' THEN HatchDate END) AS date),
-            BrBill   = CAST(MAX(CASE WHEN ChickType = 'Broiler' THEN BillDate END) AS date),
-            LyBill   = CAST(MAX(CASE WHEN ChickType = 'Layer'   THEN BillDate END) AS date),
-            CkBill   = CAST(MAX(CASE WHEN ChickType = 'Cockrel' THEN BillDate END) AS date),
-            LastHatch = CAST(MAX(HatchDate) AS date),
-            LastBill  = CAST(MAX(BillDate) AS date)
-    FROM    #ln
-    GROUP BY AccCode
-    HAVING  @Station IS NULL OR MAX(ISNULL(Station, '')) = @Station;
-
-    /* name, city and credit terms from the account master */
-    UPDATE c SET AccName = COALESCE(NULLIF(a.AccName, ''), c.AccName), City = a.City, Phone = a.Phone,
-                 CreditDays = a.CreditDays, CreditLimit = a.CreditLimit
-    FROM #cust c JOIN dbo.vw_ChickAccounts a ON a.AccCode = c.AccCode;
+    /* customers = accounts of the CUSTOMER group (same list as the trial
+       balance "Customer" option), with last hatch / bill per chick type */
+    ;WITH L AS (
+        SELECT  AccCode,
+                Station  = MAX(ISNULL(Station, '')),
+                BrHatch  = CAST(MAX(CASE WHEN ChickType = 'Broiler' THEN HatchDate END) AS date),
+                LyHatch  = CAST(MAX(CASE WHEN ChickType = 'Layer'   THEN HatchDate END) AS date),
+                CkHatch  = CAST(MAX(CASE WHEN ChickType = 'Cockrel' THEN HatchDate END) AS date),
+                BrBill   = CAST(MAX(CASE WHEN ChickType = 'Broiler' THEN BillDate END) AS date),
+                LyBill   = CAST(MAX(CASE WHEN ChickType = 'Layer'   THEN BillDate END) AS date),
+                CkBill   = CAST(MAX(CASE WHEN ChickType = 'Cockrel' THEN BillDate END) AS date),
+                LastHatch = CAST(MAX(HatchDate) AS date),
+                LastBill  = CAST(MAX(BillDate) AS date)
+        FROM    #ln
+        GROUP BY AccCode
+    )
+    INSERT #cust (AccCode, AccName, Station, BrHatch, LyHatch, CkHatch, BrBill, LyBill, CkBill, LastHatch, LastBill,
+                  City, Phone, CreditDays, CreditLimit)
+    SELECT  a.AccCode, ISNULL(a.AccName, ''), ISNULL(L.Station, ''),
+            L.BrHatch, L.LyHatch, L.CkHatch, L.BrBill, L.LyBill, L.CkBill, L.LastHatch, L.LastBill,
+            a.City, a.Phone, a.CreditDays, a.CreditLimit
+    FROM    dbo.vw_ChickCustomers a
+    LEFT JOIN L ON L.AccCode = a.AccCode
+    WHERE  (@AccCode IS NULL OR a.AccCode = @AccCode)
+      AND  (@Station IS NULL OR ISNULL(L.Station, '') = @Station);
 
     /* first day of the ledger's financial year (1 April) */
     DECLARE @FYStart date = (SELECT MIN(Vou_date) FROM dbo.vw_ChickLedger);
@@ -177,6 +198,10 @@ BEGIN
     JOIN    #cust c ON c.AccCode = a.AccCode
     WHERE   a.OpeningDr <> a.OpeningCr
       AND   @FYStart <= @AsOf;
+
+    /* leave out accounts with no opening and no entries (not in the trial either) */
+    DELETE c FROM #cust c
+    WHERE NOT EXISTS (SELECT 1 FROM #d d WHERE d.AccCode = c.AccCode);
 
     /* credits (receipts, credit notes ...) */
     INSERT #credit (AccCode, VouDate, Vou_type, Vou_no, PayMode, ChequeNo, Narration, Amount)
